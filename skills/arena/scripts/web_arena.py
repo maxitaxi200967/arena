@@ -3,6 +3,7 @@
 import difflib
 import html
 import json
+import re
 from pathlib import Path
 
 PERSPECTIVES = [
@@ -95,54 +96,103 @@ def build_judge_prompt(task: str, max_lines: int, entries: list, learned: str = 
     )
 
 
-def render_diff_html(original_code: str, new_code: str, start_line: int = 1) -> str:
-    """Render a VS Code Working Tree style side-by-side diff with line numbers."""
-    new_lines = new_code.splitlines()
-    if not original_code.strip():
-        rows = "".join(
-            f'<tr><td class="ln add-ln">{start_line + i}</td>'
-            f'<td class="code add">{html.escape(line) or " "}</td></tr>'
-            for i, line in enumerate(new_lines)
-        )
-        return f'<table class="diff-tbl"><thead><tr><th colspan="2">New (from line {start_line})</th></tr></thead><tbody>{rows}</tbody></table>'
+def split_code_sections(code: str) -> dict[str, str]:
+    """Split standalone snippet into CSS, HTML, and optional JS sections."""
+    styles = [m.strip() for m in re.findall(r"<style[^>]*>(.*?)</style>", code, flags=re.I | re.S) if m.strip()]
+    scripts = [m.strip() for m in re.findall(r"<script[^>]*>(.*?)</script>", code, flags=re.I | re.S) if m.strip()]
+    html_part = re.sub(r"<style[^>]*>.*?</style>", "", code, flags=re.I | re.S)
+    html_part = re.sub(r"<script[^>]*>.*?</script>", "", html_part, flags=re.I | re.S).strip()
 
-    orig_lines = original_code.splitlines()
+    sections: dict[str, str] = {}
+    if styles:
+        sections["css"] = "\n\n".join(styles)
+    if html_part:
+        sections["html"] = html_part
+    if scripts:
+        sections["js"] = "\n\n".join(scripts)
+    if not sections and code.strip():
+        sections["code"] = code.strip()
+    return sections
+
+
+def render_diff_html(original_code: str, new_code: str, start_line: int = 1) -> str:
+    """Render a full-width half-red (Previous) / half-green (Now) side-by-side diff."""
+    orig_lines = original_code.splitlines() if original_code.strip() else []
+    new_lines = new_code.splitlines()
     rows = []
     for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, orig_lines, new_lines).get_opcodes():
         if tag == "equal":
             for k in range(i2 - i1):
                 txt = html.escape(orig_lines[i1 + k]) or " "
                 rows.append(
-                    f'<tr><td class="ln">{start_line + i1 + k}</td><td class="code">{txt}</td>'
-                    f'<td class="ln">{start_line + j1 + k}</td><td class="code">{txt}</td></tr>'
+                    f'<tr><td class="ln prev-ln">{start_line + i1 + k}</td><td class="code prev-code">{txt}</td>'
+                    f'<td class="ln now-ln">{start_line + j1 + k}</td><td class="code now-code">{txt}</td></tr>'
                 )
         else:
             for k in range(max(i2 - i1, j2 - j1)):
                 l_num, l_txt, l_cls, l_ln = (
-                    (str(start_line + i1 + k), html.escape(orig_lines[i1 + k]) or " ", "code del", "ln del-ln")
-                    if k < (i2 - i1) else ("", " ", "code empty", "ln empty")
+                    (str(start_line + i1 + k), html.escape(orig_lines[i1 + k]) or " ", "code prev-code del", "ln prev-ln del-ln")
+                    if k < (i2 - i1) else ("", " ", "code prev-code", "ln prev-ln")
                 )
                 r_num, r_txt, r_cls, r_ln = (
-                    (str(start_line + j1 + k), html.escape(new_lines[j1 + k]) or " ", "code add", "ln add-ln")
-                    if k < (j2 - j1) else ("", " ", "code empty", "ln empty")
+                    (str(start_line + j1 + k), html.escape(new_lines[j1 + k]) or " ", "code now-code add", "ln now-ln add-ln")
+                    if k < (j2 - j1) else ("", " ", "code now-code", "ln now-ln")
                 )
                 rows.append(
                     f'<tr><td class="{l_ln}">{l_num}</td><td class="{l_cls}">{l_txt}</td>'
                     f'<td class="{r_ln}">{r_num}</td><td class="{r_cls}">{r_txt}</td></tr>'
                 )
     return (
-        '<table class="diff-tbl"><thead><tr>'
-        f'<th colspan="2">Previous (from line {start_line})</th>'
-        f'<th colspan="2">Now (from line {start_line})</th>'
+        '<table class="diff-tbl"><colgroup><col class="col-ln"><col class="col-code">'
+        '<col class="col-ln"><col class="col-code"></colgroup><thead><tr>'
+        f'<th class="th-prev" colspan="2">Previous (from line {start_line})</th>'
+        f'<th class="th-now" colspan="2">Now (from line {start_line})</th>'
         f'</tr></thead><tbody>{"".join(rows)}</tbody></table>'
     )
 
 
-def render_card_html(entry: dict, score_info: dict, is_winner: bool, original_code: str = "", start_line: int = 1) -> str:
-    """Render one design card with sandboxed live preview and collapsible diff."""
+def render_file_boxes(
+    original_code: str,
+    new_code: str,
+    start_line: int = 1,
+    file_labels: dict | None = None,
+    file_lines: dict | None = None,
+) -> str:
+    """Render one closed <details> diff dropdown per file/section (CSS, HTML, JS)."""
+    orig_sec = split_code_sections(original_code) if original_code.strip() else {}
+    new_sec = split_code_sections(new_code)
+    labels = file_labels or {}
+    starts = file_lines or {}
+    boxes = []
+    for key, sec_code in new_sec.items():
+        if not sec_code.strip() and not orig_sec.get(key, "").strip():
+            continue
+        sec_lines = len(sec_code.splitlines())
+        name = str(labels.get(key) or key.upper())
+        sec_start = int(starts.get(key) or start_line)
+        diff_html = render_diff_html(orig_sec.get(key, ""), sec_code, sec_start)
+        boxes.append(
+            f'<details class="file-box"><summary>{html.escape(name)} ({sec_lines} lines)</summary>'
+            f'<button type="button" class="copy-btn" onclick="copyCode(this)">Copy {html.escape(key.upper())}</button>'
+            f'<code class="raw-code" hidden>{html.escape(sec_code)}</code>'
+            f'<div class="diff-wrap">{diff_html}</div></details>'
+        )
+    return "".join(boxes)
+
+
+def render_card_html(
+    entry: dict,
+    score_info: dict,
+    is_winner: bool,
+    original_code: str = "",
+    start_line: int = 1,
+    file_labels: dict | None = None,
+    file_lines: dict | None = None,
+) -> str:
+    """Render one full-width design card with live preview and per-file closed diff dropdowns."""
     escaped_src = html.escape(entry["code"], quote=True)
     escaped_code = html.escape(entry["code"])
-    diff_html = render_diff_html(original_code, entry["code"], start_line)
+    file_boxes = render_file_boxes(original_code, entry["code"], start_line, file_labels, file_lines)
     score = html.escape(str(score_info.get("score", "-")))
     winner_badge = '<span class="badge win">WINNER</span>' if is_winner else ""
     win_cls = " card-win" if is_winner else ""
@@ -157,18 +207,30 @@ def render_card_html(entry: dict, score_info: dict, is_winner: bool, original_co
         f'<p class="verdict">Judge: {html.escape(str(score_info.get("verdict", "")))}</p>'
         f'<div class="frame-wrap"><iframe sandbox="allow-scripts" srcdoc="{escaped_src}" title="Design #{entry["id"]}"></iframe></div>'
         f'<details class="code-box"><summary>View / Copy Code ({entry["lines"]} lines)</summary>'
-        '<button type="button" class="copy-btn" onclick="copyCode(this)">Copy</button>'
+        '<button type="button" class="copy-btn" onclick="copyCode(this)">Copy All</button>'
         f'<code class="raw-code" hidden>{escaped_code}</code>'
-        f'<div class="diff-wrap">{diff_html}</div></details></article>'
+        f'<div class="file-list">{file_boxes}</div></details></article>'
     )
 
 
-def render_gallery_html(task: str, max_lines: int, entries: list, judge: dict, original_code: str = "", start_line: int = 1) -> str:
+def render_gallery_html(
+    task: str,
+    max_lines: int,
+    entries: list,
+    judge: dict,
+    original_code: str = "",
+    start_line: int = 1,
+    file_labels: dict | None = None,
+    file_lines: dict | None = None,
+) -> str:
     """Build a self-contained, zero-token comparison gallery HTML page."""
     score_map = {int(s["id"]): s for s in judge.get("scores", []) if "id" in s}
     winner_id = int(judge.get("winner", 1))
     cards = "\n".join(
-        render_card_html(e, score_map.get(e["id"], {}), e["id"] == winner_id, original_code, start_line)
+        render_card_html(
+            e, score_map.get(e["id"], {}), e["id"] == winner_id,
+            original_code, start_line, file_labels, file_lines,
+        )
         for e in entries
     )
     return f"""<!doctype html>
@@ -182,21 +244,33 @@ def render_gallery_html(task: str, max_lines: int, entries: list, judge: dict, o
 .controls{{display:flex;gap:8px;flex-wrap:wrap}}
 button{{background:var(--card);color:var(--tx);border:1px solid var(--bd);border-radius:6px;padding:6px 10px;cursor:pointer;font:inherit}}
 button.active{{border-color:var(--acc);color:var(--acc)}}
-.grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(440px,1fr));gap:16px}}.grid.single{{grid-template-columns:1fr}}
-.card{{background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:8px}}.card-win{{border-color:var(--win)}}
+.grid{{display:grid;grid-template-columns:1fr;gap:16px}}
+.card{{background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:14px;display:flex;flex-direction:column;gap:8px}}.card-win{{border-color:var(--win)}}
 .badge{{background:#242936;padding:2px 7px;border-radius:99px;font-size:12px}}.badge.win{{background:rgba(34,197,94,.18);color:var(--win);font-weight:600}}
 .meta,.pitch,.verdict{{margin:0;font-size:12px;color:var(--mut)}}.verdict{{color:var(--tx)}}
 .frame-wrap{{background:#fff;border-radius:6px;overflow:hidden;border:1px solid var(--bd);display:flex;justify-content:center}}
 iframe{{width:100%;height:340px;border:0;background:#fff;transition:width .2s}}.mobile iframe{{width:375px}}
-.code-box summary{{cursor:pointer;color:var(--acc);font-size:13px}}.copy-btn{{margin-top:8px;font-size:12px}}
-.diff-wrap{{margin:8px 0 0;background:#0b0d11;border:1px solid var(--bd);border-radius:6px;overflow:auto;max-height:300px}}
+.code-box summary{{cursor:pointer;color:var(--acc);font-size:13px;font-weight:600}}
+.file-list{{display:flex;flex-direction:column;gap:8px;margin-top:8px}}
+.file-box{{background:#12151b;border:1px solid var(--bd);border-radius:6px;padding:6px 10px}}
+.file-box summary{{cursor:pointer;color:var(--tx);font-size:13px;font-weight:500}}
+.copy-btn{{margin-top:8px;font-size:12px}}
+.diff-wrap{{margin:8px 0 0;background:#0b0d11;border:1px solid var(--bd);border-radius:6px;overflow:auto;max-height:360px}}
 .diff-tbl{{width:100%;border-collapse:collapse;font:12px/1.45 ui-monospace,SFMono-Regular,Consolas,monospace;table-layout:fixed}}
-.diff-tbl th{{position:sticky;top:0;background:#161b22;color:var(--mut);text-align:left;padding:5px 8px;border-bottom:1px solid var(--bd);font-weight:600}}
-.diff-tbl td.ln{{width:40px;padding:1px 6px;text-align:right;color:#6e7681;user-select:none;border-right:1px solid var(--bd);vertical-align:top}}
+.col-ln{{width:42px}}.col-code{{width:calc(50% - 42px)}}
+.diff-tbl th{{position:sticky;top:0;text-align:left;padding:6px 8px;border-bottom:1px solid var(--bd);font-weight:600;z-index:1}}
+.th-prev{{background:#341a1d;color:#ffb4ad;border-right:1px solid var(--bd)}}
+.th-now{{background:#152c1e;color:#8ddb8c}}
+.diff-tbl td.ln{{padding:1px 6px;text-align:right;user-select:none;border-right:1px solid var(--bd);vertical-align:top}}
 .diff-tbl td.code{{padding:1px 8px;white-space:pre-wrap;word-break:break-word;vertical-align:top}}
-.diff-tbl td.del{{background:rgba(248,81,73,.16)}}.diff-tbl td.del-ln{{background:rgba(248,81,73,.28);color:#ffa198}}
-.diff-tbl td.add{{background:rgba(46,160,67,.16)}}.diff-tbl td.add-ln{{background:rgba(46,160,67,.28);color:#7ee787}}
-.diff-tbl td.empty{{background:#101318}}
+.diff-tbl td.prev-ln{{background:rgba(248,81,73,.14);color:#d88a84}}
+.diff-tbl td.prev-code{{background:rgba(248,81,73,.08);border-right:1px solid var(--bd)}}
+.diff-tbl td.prev-ln.del-ln{{background:rgba(248,81,73,.30);color:#ffd0cc;font-weight:600}}
+.diff-tbl td.prev-code.del{{background:rgba(248,81,73,.22)}}
+.diff-tbl td.now-ln{{background:rgba(46,160,67,.14);color:#7ac489}}
+.diff-tbl td.now-code{{background:rgba(46,160,67,.08)}}
+.diff-tbl td.now-ln.add-ln{{background:rgba(46,160,67,.30);color:#bdf5c6;font-weight:600}}
+.diff-tbl td.now-code.add{{background:rgba(46,160,67,.22)}}
 </style></head><body>
 <header class="top">
   <div>
@@ -205,7 +279,7 @@ iframe{{width:100%;height:340px;border:0;background:#fff;transition:width .2s}}.
     <div class="sub">Apply with zero extra usage: <code>apply #1</code>, <code>#2</code>, <code>#3</code>, or <code>#4</code> · Wrap up: <code>archive</code></div>
   </div>
   <div class="controls">
-    <button type="button" class="active" onclick="setLayout(this)">2x2 Grid</button>
+    <button type="button" class="active" onclick="setLayout(this)">All</button>
     <button type="button" onclick="focusCard(1,this)">#1</button>
     <button type="button" onclick="focusCard(2,this)">#2</button>
     <button type="button" onclick="focusCard(3,this)">#3</button>
@@ -215,11 +289,11 @@ iframe{{width:100%;height:340px;border:0;background:#fff;transition:width .2s}}.
 </header>
 <main class="grid" id="grid">{cards}</main>
 <script>
-function setLayout(btn){{document.getElementById('grid').classList.remove('single');document.querySelectorAll('.card').forEach(c=>c.style.display='');setActive(btn);}}
-function focusCard(id,btn){{document.getElementById('grid').classList.add('single');document.querySelectorAll('.card').forEach(c=>c.style.display=Number(c.dataset.id)===id?'':'none');setActive(btn);}}
+function setLayout(btn){{document.querySelectorAll('.card').forEach(c=>c.style.display='');setActive(btn);}}
+function focusCard(id,btn){{document.querySelectorAll('.card').forEach(c=>c.style.display=Number(c.dataset.id)===id?'':'none');setActive(btn);}}
 function toggleMobile(btn){{document.body.classList.toggle('mobile');btn.classList.toggle('active');}}
 function setActive(btn){{document.querySelectorAll('.controls button:not(:last-child)').forEach(b=>b.classList.remove('active'));btn.classList.add('active');}}
-function copyCode(btn){{const code=btn.parentElement.querySelector('.raw-code').textContent;navigator.clipboard.writeText(code);btn.textContent='Copied!';setTimeout(()=>btn.textContent='Copy',1200);}}
+function copyCode(btn){{const code=btn.parentElement.querySelector(':scope > .raw-code').textContent;navigator.clipboard.writeText(code);const orig=btn.textContent;btn.textContent='Copied!';setTimeout(()=>btn.textContent=orig,1200);}}
 </script></body></html>"""
 
 
@@ -238,6 +312,8 @@ async def run_arena() -> None:
     output_dir = str(args.get("output_dir") or ".arena")
     original_code = str(args.get("original_code") or "")
     start_line = int(args.get("start_line") or 1)
+    file_labels = args.get("file_labels") if isinstance(args.get("file_labels"), dict) else {}
+    file_lines = args.get("file_lines") if isinstance(args.get("file_lines"), dict) else {}
 
     archive_dir_str = str(args.get("archive_dir") or (prefs.get("archive_dir") if prefs.get("archive_enabled") else "") or "").strip()
     archive_dir = Path(archive_dir_str) if archive_dir_str else None
@@ -277,7 +353,10 @@ async def run_arena() -> None:
     )
 
     gallery_path = out_dir / "gallery.html"
-    gallery_path.write_text(render_gallery_html(task, max_lines, entries, judge, original_code, start_line), encoding="utf-8")
+    gallery_path.write_text(
+        render_gallery_html(task, max_lines, entries, judge, original_code, start_line, file_labels, file_lines),
+        encoding="utf-8",
+    )
 
     score_map = {int(s["id"]): s for s in judge.get("scores", []) if "id" in s}
     log(f"Usage tier: {usage} (designers={designer_model}, judge={judge_model})")

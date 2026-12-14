@@ -32,6 +32,7 @@ Never store personal paths or preferences inside the plugin directory.
    - `context`: concise stack/style notes
    - `original_code`: exact existing snippet being replaced
    - `start_line`: starting line number in the file
+   - `file_labels` / `file_lines` (optional): `{"css": "style.css", "html": "page.php"}` and `{"css": 160, "html": 177}` so each changed file gets its own closed diff dropdown with real line numbers.
 3. Resolve the absolute path to `scripts/web_arena.py` inside this skill directory and call `run_workflow`:
    - `ScriptPath`: `<resolved-path-to>/skills/arena/scripts/web_arena.py`
    - `Description`: `Run 4-perspective web design arena`
