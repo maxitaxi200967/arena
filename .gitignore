@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+.arena/
+arena_prefs.json
+.DS_Store
+Thumbs.db

@@ -1,0 +1,6 @@
+{
+  "name": "arena",
+  "displayName": "Arena (4-Perspective Web UI)",
+  "description": "Compare 4 short web UI designs (UX, Accessibility, Performance, Security) + 1 judge with Low/Medium/High usage tiers, Working Tree diff gallery, and local preference learning.",
+  "version": "1.0.0"
+}
