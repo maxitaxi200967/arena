@@ -6,12 +6,12 @@ Compare **4 short web UI designs** in parallel (UX, Accessibility, Performance, 
 
 **Windows (PowerShell):**
 ```powershell
-git clone https://github.com/YOUR_USERNAME/arena.git "$env:USERPROFILE\.gemini\config\plugins\arena"
+git clone https://github.com/maxitaxi200967/arena.git "$env:USERPROFILE\.gemini\config\plugins\arena"
 ```
 
 **macOS / Linux / WSL:**
 ```bash
-git clone https://github.com/YOUR_USERNAME/arena.git ~/.gemini/config/plugins/arena
+git clone https://github.com/maxitaxi200967/arena.git ~/.gemini/config/plugins/arena
 ```
 
 *(Using Antigravity inside WSL? Clone into `~/.gemini/config/plugins/arena` or symlink your Windows clone into `~/.gemini/config/plugins/arena`.)*
